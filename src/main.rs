@@ -359,7 +359,7 @@ enum TaskCmd {
         title: Option<String>,
         /// Create an untracked casual task from this message instead
         /// (tracked-task options cannot be combined)
-        #[arg(long, conflicts_with_all = ["title", "description", "status", "assignee", "owner", "priority", "start_available_date", "due_date", "labels", "category"])]
+        #[arg(long, conflicts_with_all = ["title", "description", "status", "assignee", "owner", "priority", "start_available_date", "due_date", "labels", "category", "parent"])]
         content: Option<String>,
         #[arg(long)]
         description: Option<String>,
@@ -389,6 +389,11 @@ enum TaskCmd {
         /// Category name or id (see `taskshoot categories`)
         #[arg(long)]
         category: Option<String>,
+        /// Parent task (KEY-<number>): creates this task as its child. The
+        /// parent must be a tracked task of the same project that has no
+        /// parent itself (one level only)
+        #[arg(long)]
+        parent: Option<String>,
     },
     /// Update task fields
     Update {
@@ -439,6 +444,10 @@ enum TaskCmd {
         /// clears it.
         #[arg(long)]
         category: Option<String>,
+        /// Parent task (KEY-<number>) of the same project. Empty string
+        /// removes the parent (the task becomes a top-level task again).
+        #[arg(long)]
+        parent: Option<String>,
     },
     /// Claim a task: assign to me and move to the in-progress stage (対応中)
     Claim {
@@ -724,6 +733,7 @@ fn run() -> Result<()> {
                 due_date,
                 labels,
                 category,
+                parent,
             } => commands::create(
                 &api,
                 &commands::CreateArgs {
@@ -739,6 +749,7 @@ fn run() -> Result<()> {
                     due_date,
                     labels,
                     category,
+                    parent,
                 },
                 json,
             ),
@@ -759,6 +770,7 @@ fn run() -> Result<()> {
                 labels,
                 bot_ready,
                 category,
+                parent,
             } => commands::update(
                 &api,
                 &task,
@@ -778,6 +790,7 @@ fn run() -> Result<()> {
                     labels,
                     bot_ready,
                     category,
+                    parent,
                 },
                 json,
             ),
@@ -1278,6 +1291,67 @@ mod tests {
             } => assert!(exclude_blocked),
             _ => panic!("expected the tasks command"),
         }
+    }
+
+    #[test]
+    fn task_create_parent_parses_and_conflicts_with_content() {
+        let cli = Cli::try_parse_from([
+            "taskshoot",
+            "task",
+            "create",
+            "--project",
+            "DEV",
+            "--title",
+            "child",
+            "--parent",
+            "DEV-12",
+        ])
+        .expect("should parse");
+        match cli.command {
+            Cmd::Task(cmd) => match *cmd {
+                TaskCmd::Create { parent, .. } => assert_eq!(parent.as_deref(), Some("DEV-12")),
+                _ => panic!("expected task create"),
+            },
+            _ => panic!("expected the task command"),
+        }
+        // An untracked casual task cannot have a parent
+        assert!(Cli::try_parse_from([
+            "taskshoot",
+            "task",
+            "create",
+            "--project",
+            "DEV",
+            "--content",
+            "hello",
+            "--parent",
+            "DEV-12",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn task_update_parent_accepts_a_reference_and_an_empty_string() {
+        let parent_of =
+            |args: &[&str]| match Cli::try_parse_from(args).expect("should parse").command {
+                Cmd::Task(cmd) => match *cmd {
+                    TaskCmd::Update { parent, .. } => parent,
+                    _ => panic!("expected task update"),
+                },
+                _ => panic!("expected the task command"),
+            };
+        assert_eq!(
+            parent_of(&["taskshoot", "task", "update", "DEV-3", "--parent", "DEV-12"]).as_deref(),
+            Some("DEV-12")
+        );
+        // Empty string = remove the parent (distinct from "not given")
+        assert_eq!(
+            parent_of(&["taskshoot", "task", "update", "DEV-3", "--parent", ""]).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            parent_of(&["taskshoot", "task", "update", "DEV-3", "--title", "x"]),
+            None
+        );
     }
 
     #[test]

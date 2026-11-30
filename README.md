@@ -221,11 +221,13 @@ taskshoot search deploy --category bug          # narrow to a category (name or 
 taskshoot task show DEV-12
 taskshoot task create --project DEV --title "New feature" --description "..." --assignee me
 taskshoot task create --project DEV --content "a casual note"   # untracked (no number)
+taskshoot task create --project DEV --title "Sub task" --parent DEV-12  # create as a child of DEV-12
 taskshoot task update DEV-12 --status in-progress --progress 50
 taskshoot task update DEV-12 --bot-ready true  # bot-ready flag (change is logged)
 taskshoot task update DEV-12 --category Dev    # set category (name or id; "" clears it)
 taskshoot task update DEV-12 --priority high    # priority label (case-insensitive) or number
 taskshoot task update DEV-12 --start-available-date 2026-09-06  # earliest date work may start ("" clears it)
+taskshoot task update DEV-13 --parent DEV-12   # make DEV-13 a child of DEV-12 ("" removes the parent)
 taskshoot task claim DEV-12                     # assignee=me + move to in-progress (--status overrides)
 taskshoot task claim DEV-12 --if-unassigned     # claim only if unassigned (409 if already taken)
 taskshoot task complete DEV-12 --comment "Done"     # move to the terminal stage
@@ -445,6 +447,13 @@ done
   List them with `taskshoot priorities --project <KEY>`; an unknown label fails with the list.
 - `--category` (task create / update) takes a category name (case-insensitive) or id. List
   them with `taskshoot categories --project <KEY>`. `task update --category ""` clears it.
+- `--parent` (task create / update) takes the parent as `KEY-<number>` and makes the task its
+  child. `task update --parent ""` removes the parent. The parent must be a tracked task of
+  the same project, and the tree is one level deep: a task that has a parent cannot be a
+  parent, and a task that has children cannot get one (the API answers 400 with the reason).
+  `task show` prints the parent and the children (`parent` / `child` lines); `--json` has
+  `parent` and `children` there, and `tasks --json` has `parent` and `child_count`. Listing
+  by parent (`tasks --parent`) is not available.
 - `category create` / `category update` manage the categories themselves and **require the
   manager role or higher** (member returns `403 manager role required`). `category update`
   takes a name (case-insensitive) or id as its positional argument, and needs at least one

@@ -116,7 +116,7 @@ taskshoot search "search index"                 # org-wide task search (--limit 
 taskshoot search DEV-12                          # a KEY-number reference matches directly
 taskshoot search deploy --category bug           # narrow to a category (name or id)
 
-taskshoot task show DEV-12                       # details (bot_ready / assignee / phase / status / blocked by)
+taskshoot task show DEV-12                       # details (bot_ready / assignee / phase / status / blocked by / parent / children)
 taskshoot task block DEV-12 --by OPS-3           # DEV-12 waits until OPS-3 is closed (idempotent; cycles are 400)
 taskshoot task unblock DEV-12 --by OPS-3         # remove that relation (idempotent)
 taskshoot task events DEV-12                     # show the chat thread
@@ -140,10 +140,12 @@ taskshoot task log-time DEV-12 --minutes 90 --note "review"  # log time (--date 
 ```bash
 taskshoot task create --project DEV --title "New feature" --description "..." --assignee me
 taskshoot task create --project DEV --content "a casual note"       # untracked (no number)
+taskshoot task create --project DEV --title "Sub task" --parent DEV-12   # create as a child of DEV-12
 
 taskshoot task update DEV-12 --status in-progress --progress 50
 taskshoot task update DEV-12 --bot-ready true    # bot-ready flag (change is logged)
 taskshoot task update DEV-12 --category Dev      # set category (name or id; "" clears it)
+taskshoot task update DEV-13 --parent DEV-12     # make DEV-13 a child of DEV-12 ("" removes the parent)
 taskshoot task update DEV-12 --priority high     # label (case-insensitive) or number; smaller number = higher
 taskshoot task update DEV-12 --started-at "$(date -Iseconds)"       # record start time (ISO8601)
 taskshoot task update DEV-12 --completed-at "$(date -Iseconds)"     # record completion time (ISO8601)
@@ -352,6 +354,12 @@ taskshoot listen --no-state                      # do not persist the cursor at 
   to the end of the list, dimmed, until that day, so it stops competing for attention with
   work that can actually be started now. Do not use it as a soft due date: it says "not
   before", not "by then" (that is `--due-date`).
+- **`--parent`** (`task create` / `task update`) makes the task a child of the given
+  `KEY-<number>`; `task update --parent ""` removes the parent. The parent must be a tracked
+  task of the same project and the tree is one level deep (a child cannot be a parent, a
+  task with children cannot get a parent); the API answers 400 with the reason. `task show`
+  prints `parent` / `child` lines, and `--json` carries `parent` + `children` (detail) or
+  `parent` + `child_count` (list). There is no `tasks --parent` filter.
 - **`--started-at` / `--completed-at` are not set automatically** by `claim` / `complete`.
   If you want them recorded, set them explicitly with `task update` at the moment of start
   / completion (`date -Iseconds` produces an accepted ISO8601 value; `""` clears to null).
