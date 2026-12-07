@@ -3,6 +3,8 @@
 Command-line client for [Taskshoot](https://taskshoot.com) — task management with a
 Slack-like chat UI.
 
+Website: https://www.cyberneura.com/app/taskshoot-cli
+
 `taskshoot` lets you drive the task operations you would otherwise do in the web UI
 (list, search, claim, comment, complete, …) from your terminal. It is designed to be
 friendly to **both humans and AI agents**: every command supports `--json` output and
