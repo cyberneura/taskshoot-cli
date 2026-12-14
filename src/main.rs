@@ -125,6 +125,12 @@ enum Cmd {
         /// whose prerequisite is unfinished is not picked up
         #[arg(long)]
         exclude_blocked: bool,
+        /// Filter by due date (server-side): overdue = due before today,
+        /// today = due today or earlier, week = due within 7 days (overdue
+        /// included), none = no due date. overdue / today / week leave out
+        /// closed tasks. "Today" is the date in the API key user's timezone
+        #[arg(long, value_parser = ["overdue", "today", "week", "none"])]
+        due: Option<String>,
         /// Filter by category: name (case-insensitive) or id (server-side).
         /// Repeatable and comma-separated; multiple values are OR'd
         /// (e.g. --category bug,chore). A name is resolved per project, since
@@ -681,6 +687,7 @@ fn run() -> Result<()> {
             tracked,
             bot_ready,
             exclude_blocked,
+            due,
             category,
             label,
             include_archived_projects,
@@ -703,6 +710,7 @@ fn run() -> Result<()> {
                 tracked,
                 bot_ready,
                 exclude_blocked,
+                due,
                 category,
                 label,
                 limit,
@@ -1272,6 +1280,27 @@ mod tests {
                 assert_eq!(category, ["bug"]);
                 assert_eq!(bot_ready, Some(true));
             }
+            _ => panic!("expected the tasks command"),
+        }
+    }
+
+    #[test]
+    fn tasks_due_flag_accepts_only_the_known_values() {
+        for value in ["overdue", "today", "week", "none"] {
+            match Cli::try_parse_from(["taskshoot", "tasks", "--due", value])
+                .expect("should parse")
+                .command
+            {
+                Cmd::Tasks { due, .. } => assert_eq!(due.as_deref(), Some(value)),
+                _ => panic!("expected the tasks command"),
+            }
+        }
+        assert!(Cli::try_parse_from(["taskshoot", "tasks", "--due", "tomorrow"]).is_err());
+        match Cli::try_parse_from(["taskshoot", "tasks"])
+            .expect("should parse")
+            .command
+        {
+            Cmd::Tasks { due, .. } => assert_eq!(due, None),
             _ => panic!("expected the tasks command"),
         }
     }

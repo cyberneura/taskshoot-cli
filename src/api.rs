@@ -41,6 +41,9 @@ pub struct TasksQuery {
     /// Labels to match (exact). Multiple values are OR'd. Empty means no
     /// label filter.
     pub labels: Vec<String>,
+    /// Due-date filter (`overdue` / `today` / `week` / `none`), sent as
+    /// `filter_due`. `None` means no due filter.
+    pub due: Option<String>,
 }
 
 pub struct Api {
@@ -173,6 +176,9 @@ impl Api {
         }
         if query.exclude_blocked {
             path.push_str("&exclude_blocked=true");
+        }
+        if let Some(due) = query.due.as_deref() {
+            path.push_str(&format!("&filter_due={}", enc(due)));
         }
         self.get(&path)
     }

@@ -645,6 +645,8 @@ pub struct TasksFilter {
     pub bot_ready: Option<bool>,
     /// Drop tasks with an open blocker (blocked by)
     pub exclude_blocked: bool,
+    /// Due-date filter: overdue / today / week / none
+    pub due: Option<String>,
     pub limit: Option<u32>,
 }
 
@@ -1216,7 +1218,8 @@ fn project_tasks(
         || has_user_filter
         || !category_ids.is_empty()
         || !shared.labels.is_empty()
-        || filter.bot_ready.is_some();
+        || filter.bot_ready.is_some()
+        || filter.due.is_some();
     // exclude drops by numeric value on the server, so tasks with a different
     // label sharing that value are swept in too. The client cannot restore them
     // (already absent from the response), so we only warn.
@@ -1251,6 +1254,7 @@ fn project_tasks(
                 category_ids: category_ids.clone(),
                 exclude_blocked: filter.exclude_blocked,
                 labels: shared.labels.to_vec(),
+                due: filter.due.clone(),
             },
         )?;
         let mut page: Vec<Value> = from_value(value)?;
