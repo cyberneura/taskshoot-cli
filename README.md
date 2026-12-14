@@ -215,6 +215,7 @@ taskshoot tasks --project DEV --bot-ready true # only tasks a bot may pick up
 taskshoot tasks --project DEV --bot-ready true --count         # just how many matched (prints "3")
 taskshoot tasks --bot-ready true --count --json                # {"count": 3}
 taskshoot tasks --project DEV --bot-ready true --exclude-blocked  # drop tasks whose blocker is not closed yet
+taskshoot tasks --project DEV --due overdue    # open tasks past their due date (also: today, week, none)
 
 taskshoot search "search index"                # org-wide task search (--limit 1-50)
 taskshoot search DEV-12                         # a KEY-number reference matches directly
