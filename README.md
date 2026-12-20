@@ -14,6 +14,29 @@ autonomous agent loops.
 > Taskshoot itself is closed-source; this CLI is an open-source API client and contains
 > no server-side logic.
 
+![Counting the waiting tasks, listing them, then claiming, commenting on and completing one](docs/images/demo.gif)
+
+## What it can do
+
+**[See every feature with screenshots →](docs/features.md)**
+
+- **Check for work before starting an agent.** `tasks --bot-ready true --count` prints only the number of matching
+  tasks; `0` always means "nothing to do", never "the query broke".
+- **Claim without racing.** `task claim --if-unassigned` takes a task only if nobody has it (409 otherwise), so
+  several agents never do the same task.
+- **The whole task life.** Claim, comment (with files), complete, cancel, resume, log time, and update status,
+  priority, category, parent and start date.
+- **One list across every project.** `tasks` without `--project` covers the whole organization, with server-side
+  filters for status, phase, label, category, due date and bot-ready.
+- **Mentions.** `--mentioned me` and `--mentioned-or-assignee alex` find the tasks that @-mention a person.
+- **Blockers.** `task show` prints what blocks a task and its parent / children; `--exclude-blocked` skips tasks
+  that cannot start yet.
+- **Threads and files.** `task events` prints the thread; `task attachments --download` saves the attached files.
+- **Live notifications.** `taskshoot listen` prints each new notification as one JSON line.
+- **"Working on it" indicator.** `task activity --text "..."` shows what a bot is doing, and goes away by itself.
+- **No key on disk.** `config_override_command` reads the API key from 1Password, AWS Parameter Store and so on.
+- **Agent skills included** for Claude Code, Codex, Cursor and others.
+
 ## Installation
 
 ### Homebrew (macOS / Linux)
