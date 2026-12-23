@@ -248,6 +248,7 @@ taskshoot task show DEV-12
 taskshoot task create --project DEV --title "New feature" --description "..." --assignee me
 taskshoot task create --project DEV --content "a casual note"   # untracked (no number)
 taskshoot task create --project DEV --title "Sub task" --parent DEV-12  # create as a child of DEV-12
+taskshoot task create --project DEV --title "Login fails" --template "Bug report"   # start from a task template
 taskshoot task update DEV-12 --status in-progress --progress 50
 taskshoot task update DEV-12 --bot-ready true  # bot-ready flag (change is logged)
 taskshoot task update DEV-12 --category Dev    # set category (name or id; "" clears it)
@@ -480,6 +481,11 @@ done
   `task show` prints the parent and the children (`parent` / `child` lines); `--json` has
   `parent` and `children` there, and `tasks --json` has `parent` and `child_count`. Listing
   by parent (`tasks --parent`) is not available.
+- `--template` (task create) starts from a task template of the project, picked by name
+  (case-insensitive; templates are managed in the project settings of the web app). The
+  template's name prefix is added to `--title` unless it already starts with it, its labels are
+  added to `--label`, and its details / category are used only when `--description` /
+  `--category` are not given. An unknown name fails with the list of templates.
 - `category create` / `category update` manage the categories themselves and **require the
   manager role or higher** (member returns `403 manager role required`). `category update`
   takes a name (case-insensitive) or id as its positional argument, and needs at least one
