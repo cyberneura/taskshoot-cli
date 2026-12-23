@@ -3,6 +3,8 @@
 Command-line client for [Taskshoot](https://taskshoot.com) — task management with a
 Slack-like chat UI.
 
+Website: https://www.cyberneura.com/app/taskshoot-cli
+
 `taskshoot` lets you drive the task operations you would otherwise do in the web UI
 (list, search, claim, comment, complete, …) from your terminal. It is designed to be
 friendly to **both humans and AI agents**: every command supports `--json` output and
@@ -11,6 +13,29 @@ autonomous agent loops.
 
 > Taskshoot itself is closed-source; this CLI is an open-source API client and contains
 > no server-side logic.
+
+![Counting the waiting tasks, listing them, then claiming, commenting on and completing one](docs/images/demo.gif)
+
+## What it can do
+
+**[See every feature with screenshots →](docs/features.md)**
+
+- **Check for work before starting an agent.** `tasks --bot-ready true --count` prints only the number of matching
+  tasks; `0` always means "nothing to do", never "the query broke".
+- **Claim without racing.** `task claim --if-unassigned` takes a task only if nobody has it (409 otherwise), so
+  several agents never do the same task.
+- **The whole task life.** Claim, comment (with files), complete, cancel, resume, log time, and update status,
+  priority, category, parent and start date.
+- **One list across every project.** `tasks` without `--project` covers the whole organization, with server-side
+  filters for status, phase, label, category, due date and bot-ready.
+- **Mentions.** `--mentioned me` and `--mentioned-or-assignee alex` find the tasks that @-mention a person.
+- **Blockers.** `task show` prints what blocks a task and its parent / children; `--exclude-blocked` skips tasks
+  that cannot start yet.
+- **Threads and files.** `task events` prints the thread; `task attachments --download` saves the attached files.
+- **Live notifications.** `taskshoot listen` prints each new notification as one JSON line.
+- **"Working on it" indicator.** `task activity --text "..."` shows what a bot is doing, and goes away by itself.
+- **No key on disk.** `config_override_command` reads the API key from 1Password, AWS Parameter Store and so on.
+- **Agent skills included** for Claude Code, Codex, Cursor and others.
 
 ## Installation
 
@@ -212,6 +237,8 @@ taskshoot tasks --project DEV --label frontend --label design  # labels: exact m
 taskshoot tasks --project DEV --bot-ready true # only tasks a bot may pick up
 taskshoot tasks --project DEV --bot-ready true --count         # just how many matched (prints "3")
 taskshoot tasks --bot-ready true --count --json                # {"count": 3}
+taskshoot tasks --project DEV --bot-ready true --exclude-blocked  # drop tasks whose blocker is not closed yet
+taskshoot tasks --project DEV --due overdue    # open tasks past their due date (also: today, week, none)
 
 taskshoot search "search index"                # org-wide task search (--limit 1-50)
 taskshoot search DEV-12                         # a KEY-number reference matches directly
@@ -220,12 +247,14 @@ taskshoot search deploy --category bug          # narrow to a category (name or 
 taskshoot task show DEV-12
 taskshoot task create --project DEV --title "New feature" --description "..." --assignee me
 taskshoot task create --project DEV --content "a casual note"   # untracked (no number)
+taskshoot task create --project DEV --title "Sub task" --parent DEV-12  # create as a child of DEV-12
 taskshoot task create --project DEV --title "Login fails" --template "Bug report"   # start from a task template
 taskshoot task update DEV-12 --status in-progress --progress 50
 taskshoot task update DEV-12 --bot-ready true  # bot-ready flag (change is logged)
 taskshoot task update DEV-12 --category Dev    # set category (name or id; "" clears it)
 taskshoot task update DEV-12 --priority high    # priority label (case-insensitive) or number
 taskshoot task update DEV-12 --start-available-date 2026-09-06  # earliest date work may start ("" clears it)
+taskshoot task update DEV-13 --parent DEV-12   # make DEV-13 a child of DEV-12 ("" removes the parent)
 taskshoot task claim DEV-12                     # assignee=me + move to in-progress (--status overrides)
 taskshoot task claim DEV-12 --if-unassigned     # claim only if unassigned (409 if already taken)
 taskshoot task complete DEV-12 --comment "Done"     # move to the terminal stage
@@ -236,6 +265,8 @@ taskshoot task attachments DEV-12 --download     # save them under $TMPDIR/tasks
 taskshoot task attachments DEV-12 --id <attachment-id> --out-dir ./files  # just one, into ./files
 taskshoot task log-time DEV-12 --minutes 90 --note "review"  # log time (--date YYYY-MM-DD, default today)
 taskshoot task track <uuid> --project DEV        # untracked -> tracked (assigns a number)
+taskshoot task block DEV-12 --by OPS-3           # DEV-12 cannot start until OPS-3 closes (any project of the org)
+taskshoot task unblock DEV-12 --by OPS-3         # remove the relation (both are idempotent)
 taskshoot task cancel DEV-12 --reason "duplicate"
 taskshoot task resume DEV-12
 taskshoot task activity DEV-12                   # who is shown as typing / working right now
@@ -443,6 +474,13 @@ done
   List them with `taskshoot priorities --project <KEY>`; an unknown label fails with the list.
 - `--category` (task create / update) takes a category name (case-insensitive) or id. List
   them with `taskshoot categories --project <KEY>`. `task update --category ""` clears it.
+- `--parent` (task create / update) takes the parent as `KEY-<number>` and makes the task its
+  child. `task update --parent ""` removes the parent. The parent must be a tracked task of
+  the same project, and the tree is one level deep: a task that has a parent cannot be a
+  parent, and a task that has children cannot get one (the API answers 400 with the reason).
+  `task show` prints the parent and the children (`parent` / `child` lines); `--json` has
+  `parent` and `children` there, and `tasks --json` has `parent` and `child_count`. Listing
+  by parent (`tasks --parent`) is not available.
 - `--template` (task create) starts from a task template of the project, picked by name
   (case-insensitive; templates are managed in the project settings of the web app). The
   template's name prefix is added to `--title` unless it already starts with it, its labels are

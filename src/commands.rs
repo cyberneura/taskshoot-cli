@@ -7,8 +7,9 @@ use uuid::Uuid;
 
 use crate::api::{from_value, Api, TasksQuery};
 use crate::models::{
-    AssignableUser, Me, MentionCandidate, NotificationList, Org, OrgUser, PriorityOption, Project,
-    ReactionEmoji, SearchResult, Task, TaskCategory, TaskEvent, TaskTemplate, Workflow,
+    AssignableUser, DependencyRef, Me, MentionCandidate, NotificationList, Org, OrgUser,
+    PriorityOption, Project, ReactionEmoji, SearchResult, Task, TaskCategory, TaskEvent,
+    TaskRelative, TaskTemplate, Workflow,
 };
 use crate::output::{print_table, truncate_width};
 use crate::stages;
@@ -118,7 +119,7 @@ fn author_name(author: &Option<crate::models::TaskAuthor>) -> String {
 fn print_task_line(value: &Value, verb: &str) -> Result<()> {
     let task: Task = from_value(value.clone())?;
     println!(
-        "{} {}: {} / status: {} ({}) / phase: {} / assignee: {} / category: {}",
+        "{} {}: {} / status: {} ({}) / phase: {} / assignee: {} / category: {}{}",
         verb,
         task.display_ref(),
         task.title,
@@ -127,6 +128,11 @@ fn print_task_line(value: &Value, verb: &str) -> Result<()> {
         task.phase,
         author_name(&task.assignee),
         task.category.as_ref().map_or("-", |c| c.name.as_str()),
+        // Only shown for a child task, so the line stays as it was otherwise
+        task.parent
+            .as_ref()
+            .map(|p| format!(" / parent: {}", p.display_ref()))
+            .unwrap_or_default(),
     );
     Ok(())
 }
@@ -637,6 +643,10 @@ pub struct TasksFilter {
     pub untracked: bool,
     pub tracked: bool,
     pub bot_ready: Option<bool>,
+    /// Drop tasks with an open blocker (blocked by)
+    pub exclude_blocked: bool,
+    /// Due-date filter: overdue / today / week / none
+    pub due: Option<String>,
     pub limit: Option<u32>,
 }
 
@@ -1208,7 +1218,8 @@ fn project_tasks(
         || has_user_filter
         || !category_ids.is_empty()
         || !shared.labels.is_empty()
-        || filter.bot_ready.is_some();
+        || filter.bot_ready.is_some()
+        || filter.due.is_some();
     // exclude drops by numeric value on the server, so tasks with a different
     // label sharing that value are swept in too. The client cannot restore them
     // (already absent from the response), so we only warn.
@@ -1241,7 +1252,9 @@ fn project_tasks(
                 mentioned_user_id: user_filter.mentioned_user_id.map(str::to_string),
                 bot_ready: filter.bot_ready,
                 category_ids: category_ids.clone(),
+                exclude_blocked: filter.exclude_blocked,
                 labels: shared.labels.to_vec(),
+                due: filter.due.clone(),
             },
         )?;
         let mut page: Vec<Value> = from_value(value)?;
@@ -1444,7 +1457,11 @@ fn task_row(task: &Task, multi: bool) -> Vec<String> {
         task.status_label.clone(),
         format!("{}%", task.progress),
         author_name(&task.assignee),
-        truncate_width(&task.title, 48),
+        if task.is_blocked {
+            truncate_width(&format!("[blocked] {}", task.title), 48)
+        } else {
+            truncate_width(&task.title, 48)
+        },
         updated,
     ]);
     row
@@ -1590,6 +1607,29 @@ pub fn show(api: &Api, task_arg: &str, project: Option<&str>, json: bool) -> Res
     if task.time_logged_minutes > 0 {
         println!("logged:   {}", format_minutes(task.time_logged_minutes));
     }
+    if !task.blocked_by.is_empty() {
+        println!(
+            "blocked:  {}",
+            if task.is_blocked {
+                "yes"
+            } else {
+                "no (every blocker is closed)"
+            }
+        );
+        for blocker in &task.blocked_by {
+            println!("  blocked by {}", dependency_line(blocker));
+        }
+    }
+    let blocking: Vec<DependencyRef> = match value.get("blocking") {
+        Some(v) if !v.is_null() => from_value(v.clone())?,
+        _ => Vec::new(),
+    };
+    for blocked in &blocking {
+        println!("  blocking   {}", dependency_line(blocked));
+    }
+    for line in family_lines(&task, &value)? {
+        println!("{line}");
+    }
     if !task.description.is_empty() {
         println!("\n{}", task.description);
     }
@@ -1623,6 +1663,8 @@ pub struct CreateArgs {
     pub due_date: Option<String>,
     pub labels: Vec<String>,
     pub category: Option<String>,
+    /// Parent task as `KEY-<number>`.
+    pub parent: Option<String>,
     /// Task template name (see [`apply_template`]).
     pub template: Option<String>,
 }
@@ -1813,6 +1855,14 @@ pub fn create(api: &Api, args: &CreateArgs, json: bool) -> Result<()> {
             eprintln!("warning: the template's category is no longer active; created without it");
         }
     }
+    if let Some(parent) = &args.parent {
+        // Unlike `task update`, an empty value has no meaning here, and
+        // `--parent "$UNSET"` would otherwise create a top-level task while
+        // the caller believes it made a child.
+        let parent_id = resolve_parent_id(api, &args.project, parent)?
+            .context("--parent is empty; specify the parent as KEY-<number>")?;
+        body.insert("parent_id".to_string(), json!(parent_id));
+    }
     let mut value = api.create_task_full(&args.project, &Value::Object(body))?;
     // The create API's init_lifecycle resets status to the initial stage, so a
     // --status value is applied via a PATCH after creation.
@@ -1855,6 +1905,8 @@ pub struct UpdateArgs {
     pub labels: Option<Vec<String>>,
     pub bot_ready: Option<bool>,
     pub category: Option<String>,
+    /// Parent task as `KEY-<number>`; an empty string removes the parent.
+    pub parent: Option<String>,
 }
 
 pub fn update(
@@ -1932,6 +1984,13 @@ pub fn update(
         body.insert(
             "category_id".to_string(),
             json!(resolve_category_id(api, &project, category)?),
+        );
+    }
+    // An empty string is sent as null (removes the parent).
+    if let Some(parent) = &args.parent {
+        body.insert(
+            "parent_id".to_string(),
+            json!(resolve_parent_id(api, &project, parent)?),
         );
     }
     if body.is_empty() {
@@ -2444,6 +2503,164 @@ pub fn cancel(
     print_task_line(&value, "cancelled")
 }
 
+fn dependency_line(dep: &DependencyRef) -> String {
+    format!(
+        "{} [{}] {}",
+        dep.display_ref(),
+        if dep.closed { "closed" } else { "open" },
+        dep.title
+    )
+}
+
+/// The `parent` / `child` lines of `task show`, in the shape of the
+/// `blocked by` lines. `children` is only in the detail payload, so it is read
+/// from the raw value rather than being a `Task` field.
+fn family_lines(task: &Task, detail: &Value) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    if let Some(parent) = &task.parent {
+        lines.push(format!("  parent     {}", relative_line(parent)));
+    }
+    let children: Vec<TaskRelative> = match detail.get("children") {
+        Some(v) if !v.is_null() => from_value(v.clone())?,
+        _ => Vec::new(),
+    };
+    for child in &children {
+        lines.push(format!("  child      {}", relative_line(child)));
+    }
+    Ok(lines)
+}
+
+fn relative_line(task: &TaskRelative) -> String {
+    format!(
+        "{} [{}] {}",
+        task.display_ref(),
+        task.status_label,
+        task.title
+    )
+}
+
+/// Validate a `--parent` value against the project of the task being created
+/// or updated, without touching the API. `Ok(None)` = the empty string
+/// (`task update`: remove the parent), `Ok(Some(number))` = the parent's
+/// task number.
+///
+/// The server only accepts a tracked task of the same project, so both are
+/// rejected here: an untracked task has no `KEY-N`, and a reference into
+/// another project would otherwise come back as the less specific "parent
+/// task not found in this project".
+fn parent_number(project: &str, spec: &str) -> Result<Option<u64>> {
+    // Only the exact empty string means "no parent". A blank value is most
+    // likely a mistake, and falls through to the invalid-reference error
+    // instead of silently removing the parent.
+    if spec.is_empty() {
+        return Ok(None);
+    }
+    match parse_task_ref(spec)? {
+        TaskRef::Slug {
+            project_key,
+            number,
+        } => {
+            if project_key != project {
+                bail!(
+                    "--parent {project_key}-{number} is in another project: the parent must be a task of {project}"
+                );
+            }
+            Ok(Some(number))
+        }
+        TaskRef::Uuid(_) => {
+            bail!("--parent must be a KEY-<number> reference: only a tracked task can be a parent")
+        }
+    }
+}
+
+/// Resolve a `--parent` value into the parent's task id (the API takes
+/// `parent_id`, a UUID). `Ok(None)` = empty. The remaining rules (one level
+/// only, not its own parent) are checked by the server, whose message is
+/// printed as is.
+fn resolve_parent_id(api: &Api, project: &str, spec: &str) -> Result<Option<String>> {
+    let Some(number) = parent_number(project, spec)? else {
+        return Ok(None);
+    };
+    let value = api
+        .task_detail(project, &number.to_string())
+        .with_context(|| format!("could not look up the parent task {project}-{number}"))?;
+    let parent: Task = from_value(value)?;
+    Ok(Some(parent.id))
+}
+
+/// `block` / `unblock`: the blocker is always sent as `KEY-N`, since the
+/// server resolves it across the organization and an untracked task (UUID)
+/// cannot be part of a relation.
+fn blocker_slug(blocker: &str) -> Result<String> {
+    match parse_task_ref(blocker)? {
+        TaskRef::Slug {
+            project_key,
+            number,
+        } => Ok(format!("{project_key}-{number}")),
+        TaskRef::Uuid(_) => {
+            bail!(
+                "--by must be a KEY-<number> reference: untracked tasks cannot block or be blocked"
+            )
+        }
+    }
+}
+
+pub fn block(
+    api: &Api,
+    task_arg: &str,
+    project: Option<&str>,
+    blocker: &str,
+    json: bool,
+) -> Result<()> {
+    let (project, task_ref) = resolve_target(task_arg, project)?;
+    let value = api.add_blocker(&project, &task_ref, &blocker_slug(blocker)?)?;
+    if json {
+        return print_json(&value);
+    }
+    print_blocked_state(&value, "blocked")
+}
+
+pub fn unblock(
+    api: &Api,
+    task_arg: &str,
+    project: Option<&str>,
+    blocker: &str,
+    json: bool,
+) -> Result<()> {
+    let (project, task_ref) = resolve_target(task_arg, project)?;
+    let value = api.remove_blocker(&project, &task_ref, &blocker_slug(blocker)?)?;
+    if json {
+        return print_json(&value);
+    }
+    print_blocked_state(&value, "unblocked")
+}
+
+fn print_blocked_state(value: &Value, verb: &str) -> Result<()> {
+    let task: Task = from_value(value.clone())?;
+    let blockers: Vec<String> = task
+        .blocked_by
+        .iter()
+        .map(|b| {
+            format!(
+                "{}{}",
+                b.display_ref(),
+                if b.closed { " (closed)" } else { "" }
+            )
+        })
+        .collect();
+    println!(
+        "{verb} {}: is_blocked: {} / blocked by: {}",
+        task.display_ref(),
+        task.is_blocked,
+        if blockers.is_empty() {
+            "-".to_string()
+        } else {
+            blockers.join(", ")
+        }
+    );
+    Ok(())
+}
+
 pub fn resume(api: &Api, task_arg: &str, project: Option<&str>, json: bool) -> Result<()> {
     let (project, task_ref) = resolve_target(task_arg, project)?;
     let value = api.resume(&project, &task_ref)?;
@@ -2625,6 +2842,84 @@ pub fn notifications_read(api: &Api, ids: &[String], all: bool, json: bool) -> R
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parent_number_takes_a_reference_in_the_same_project() {
+        assert_eq!(parent_number("DEV", "DEV-12").unwrap(), Some(12));
+        assert_eq!(parent_number("MY-PROJ", "MY-PROJ-3").unwrap(), Some(3));
+    }
+
+    #[test]
+    fn parent_number_treats_only_the_empty_string_as_no_parent() {
+        assert_eq!(parent_number("DEV", "").unwrap(), None);
+        // A blank value is a mistake, not a request to remove the parent
+        assert!(parent_number("DEV", "  ").is_err());
+    }
+
+    #[test]
+    fn parent_number_rejects_another_project_and_untracked_tasks() {
+        let other = parent_number("DEV", "OPS-3").unwrap_err().to_string();
+        assert!(other.contains("OPS-3") && other.contains("DEV"), "{other}");
+        let uuid = parent_number("DEV", "019f4f88-f1a2-7f3e-919a-42468383f95a")
+            .unwrap_err()
+            .to_string();
+        assert!(uuid.contains("KEY-<number>"), "{uuid}");
+        assert!(parent_number("DEV", "twelve").is_err());
+    }
+
+    #[test]
+    fn task_payload_parent_is_optional_and_family_lines_are_formatted() {
+        let mut payload = json!({
+            "id": "019f4f88-f1a2-7f3e-919a-42468383f95a",
+            "project_key": "DEV",
+            "number": 13,
+            "title": "child",
+            "workflow": { "id": null, "name": "Default" },
+            "phase": "in_progress",
+            "status": 10,
+            "status_label": "Draft",
+            "assignee": null,
+            "owner": null,
+            "reporter": null,
+            "tracked": true,
+            "created_at": "2026-11-30T00:00:00+00:00",
+        });
+        // A server older than the parent / child API sends no `parent` key
+        let task: Task = from_value(payload.clone()).unwrap();
+        assert!(task.parent.is_none());
+        assert!(family_lines(&task, &payload).unwrap().is_empty());
+
+        payload["parent"] = json!({
+            "id": "019f4f88-f1a2-7f3e-919a-424683830000",
+            "project_key": "DEV",
+            "number": 12,
+            "title": "parent",
+            "phase": "in_progress",
+            "status": 40,
+            "status_label": "In progress",
+            "latest_event_at": null,
+        });
+        let task: Task = from_value(payload.clone()).unwrap();
+        assert_eq!(
+            family_lines(&task, &payload).unwrap(),
+            ["  parent     DEV-12 [In progress] parent"]
+        );
+
+        // The detail of a parent lists its children (a parent has no parent)
+        payload["parent"] = Value::Null;
+        payload["children"] = json!([
+            { "id": "a", "project_key": "DEV", "number": 14, "title": "one", "status_label": "Draft" },
+            { "id": "b", "project_key": "DEV", "number": 15, "title": "two", "status_label": "Done" },
+        ]);
+        let task: Task = from_value(payload.clone()).unwrap();
+        assert_eq!(
+            family_lines(&task, &payload).unwrap(),
+            [
+                "  child      DEV-14 [Draft] one",
+                "  child      DEV-15 [Done] two"
+            ]
+        );
+    }
+
     #[test]
     fn normalize_labels_trims_and_dedupes() {
         let inputs = vec![

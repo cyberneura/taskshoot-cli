@@ -120,6 +120,17 @@ enum Cmd {
         /// Filter by Bot Ready flag (true/false); bot loops use --bot-ready true
         #[arg(long)]
         bot_ready: Option<bool>,
+        /// Drop tasks that are blocked by a task that is not closed yet
+        /// (server-side). Bot loops use it with --bot-ready true, so a task
+        /// whose prerequisite is unfinished is not picked up
+        #[arg(long)]
+        exclude_blocked: bool,
+        /// Filter by due date (server-side): overdue = due before today,
+        /// today = due today or earlier, week = due within 7 days (overdue
+        /// included), none = no due date. overdue / today / week leave out
+        /// closed tasks. "Today" is the date in the API key user's timezone
+        #[arg(long, value_parser = ["overdue", "today", "week", "none"])]
+        due: Option<String>,
         /// Filter by category: name (case-insensitive) or id (server-side).
         /// Repeatable and comma-separated; multiple values are OR'd
         /// (e.g. --category bug,chore). A name is resolved per project, since
@@ -354,7 +365,7 @@ enum TaskCmd {
         title: Option<String>,
         /// Create an untracked casual task from this message instead
         /// (tracked-task options cannot be combined)
-        #[arg(long, conflicts_with_all = ["title", "description", "status", "assignee", "owner", "priority", "start_available_date", "due_date", "labels", "category", "template"])]
+        #[arg(long, conflicts_with_all = ["title", "description", "status", "assignee", "owner", "priority", "start_available_date", "due_date", "labels", "category", "parent", "template"])]
         content: Option<String>,
         #[arg(long)]
         description: Option<String>,
@@ -384,6 +395,11 @@ enum TaskCmd {
         /// Category name or id (see `taskshoot categories`)
         #[arg(long)]
         category: Option<String>,
+        /// Parent task (KEY-<number>): creates this task as its child. The
+        /// parent must be a tracked task of the same project that has no
+        /// parent itself (one level only)
+        #[arg(long)]
+        parent: Option<String>,
         /// Start from a task template of the project (name, case-insensitive;
         /// managed in the project settings). The template's name prefix is
         /// added to --title unless it already starts with it, its labels are
@@ -441,6 +457,10 @@ enum TaskCmd {
         /// clears it.
         #[arg(long)]
         category: Option<String>,
+        /// Parent task (KEY-<number>) of the same project. Empty string
+        /// removes the parent (the task becomes a top-level task again).
+        #[arg(long)]
+        parent: Option<String>,
     },
     /// Claim a task: assign to me and move to the in-progress stage (対応中)
     Claim {
@@ -521,6 +541,26 @@ enum TaskCmd {
     /// Promote an untracked task to tracked (assigns a task number)
     Track {
         task: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Mark a task as blocked by another task (it cannot start until the
+    /// blocker is closed). The blocker may be in another project of the
+    /// organization. Idempotent; cycles and self-references are rejected
+    Block {
+        task: String,
+        /// The blocking task (KEY-<number>)
+        #[arg(long)]
+        by: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Remove a blocked-by relation added with `task block`. Idempotent
+    Unblock {
+        task: String,
+        /// The blocking task (KEY-<number>)
+        #[arg(long)]
+        by: String,
         #[arg(long)]
         project: Option<String>,
     },
@@ -653,6 +693,8 @@ fn run() -> Result<()> {
             untracked,
             tracked,
             bot_ready,
+            exclude_blocked,
+            due,
             category,
             label,
             include_archived_projects,
@@ -674,6 +716,8 @@ fn run() -> Result<()> {
                 untracked,
                 tracked,
                 bot_ready,
+                exclude_blocked,
+                due,
                 category,
                 label,
                 limit,
@@ -704,6 +748,7 @@ fn run() -> Result<()> {
                 due_date,
                 labels,
                 category,
+                parent,
                 template,
             } => commands::create(
                 &api,
@@ -720,6 +765,7 @@ fn run() -> Result<()> {
                     due_date,
                     labels,
                     category,
+                    parent,
                     template,
                 },
                 json,
@@ -741,6 +787,7 @@ fn run() -> Result<()> {
                 labels,
                 bot_ready,
                 category,
+                parent,
             } => commands::update(
                 &api,
                 &task,
@@ -760,6 +807,7 @@ fn run() -> Result<()> {
                     labels,
                     bot_ready,
                     category,
+                    parent,
                 },
                 json,
             ),
@@ -839,6 +887,12 @@ fn run() -> Result<()> {
             },
             TaskCmd::Track { task, project } => {
                 commands::track(&api, &task, project.as_deref(), json)
+            }
+            TaskCmd::Block { task, by, project } => {
+                commands::block(&api, &task, project.as_deref(), &by, json)
+            }
+            TaskCmd::Unblock { task, by, project } => {
+                commands::unblock(&api, &task, project.as_deref(), &by, json)
             }
             TaskCmd::Cancel {
                 task,
@@ -1268,6 +1322,122 @@ mod tests {
                 assert_eq!(bot_ready, Some(true));
             }
             _ => panic!("expected the tasks command"),
+        }
+    }
+
+    #[test]
+    fn tasks_due_flag_accepts_only_the_known_values() {
+        for value in ["overdue", "today", "week", "none"] {
+            match Cli::try_parse_from(["taskshoot", "tasks", "--due", value])
+                .expect("should parse")
+                .command
+            {
+                Cmd::Tasks { due, .. } => assert_eq!(due.as_deref(), Some(value)),
+                _ => panic!("expected the tasks command"),
+            }
+        }
+        assert!(Cli::try_parse_from(["taskshoot", "tasks", "--due", "tomorrow"]).is_err());
+        match Cli::try_parse_from(["taskshoot", "tasks"])
+            .expect("should parse")
+            .command
+        {
+            Cmd::Tasks { due, .. } => assert_eq!(due, None),
+            _ => panic!("expected the tasks command"),
+        }
+    }
+
+    #[test]
+    fn tasks_exclude_blocked_flag_parses() {
+        let args = [
+            "taskshoot",
+            "tasks",
+            "--bot-ready",
+            "true",
+            "--exclude-blocked",
+        ];
+        match Cli::try_parse_from(args).expect("should parse").command {
+            Cmd::Tasks {
+                exclude_blocked, ..
+            } => assert!(exclude_blocked),
+            _ => panic!("expected the tasks command"),
+        }
+    }
+
+    #[test]
+    fn task_create_parent_parses_and_conflicts_with_content() {
+        let cli = Cli::try_parse_from([
+            "taskshoot",
+            "task",
+            "create",
+            "--project",
+            "DEV",
+            "--title",
+            "child",
+            "--parent",
+            "DEV-12",
+        ])
+        .expect("should parse");
+        match cli.command {
+            Cmd::Task(cmd) => match *cmd {
+                TaskCmd::Create { parent, .. } => assert_eq!(parent.as_deref(), Some("DEV-12")),
+                _ => panic!("expected task create"),
+            },
+            _ => panic!("expected the task command"),
+        }
+        // An untracked casual task cannot have a parent
+        assert!(Cli::try_parse_from([
+            "taskshoot",
+            "task",
+            "create",
+            "--project",
+            "DEV",
+            "--content",
+            "hello",
+            "--parent",
+            "DEV-12",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn task_update_parent_accepts_a_reference_and_an_empty_string() {
+        let parent_of =
+            |args: &[&str]| match Cli::try_parse_from(args).expect("should parse").command {
+                Cmd::Task(cmd) => match *cmd {
+                    TaskCmd::Update { parent, .. } => parent,
+                    _ => panic!("expected task update"),
+                },
+                _ => panic!("expected the task command"),
+            };
+        assert_eq!(
+            parent_of(&["taskshoot", "task", "update", "DEV-3", "--parent", "DEV-12"]).as_deref(),
+            Some("DEV-12")
+        );
+        // Empty string = remove the parent (distinct from "not given")
+        assert_eq!(
+            parent_of(&["taskshoot", "task", "update", "DEV-3", "--parent", ""]).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            parent_of(&["taskshoot", "task", "update", "DEV-3", "--title", "x"]),
+            None
+        );
+    }
+
+    #[test]
+    fn task_block_requires_by() {
+        assert!(Cli::try_parse_from(["taskshoot", "task", "block", "DEV-2"]).is_err());
+        let cli = Cli::try_parse_from(["taskshoot", "task", "block", "DEV-2", "--by", "OPS-1"])
+            .expect("should parse");
+        match cli.command {
+            Cmd::Task(cmd) => match *cmd {
+                TaskCmd::Block { task, by, .. } => {
+                    assert_eq!(task, "DEV-2");
+                    assert_eq!(by, "OPS-1");
+                }
+                _ => panic!("expected task block"),
+            },
+            _ => panic!("expected the task command"),
         }
     }
 

@@ -83,7 +83,58 @@ pub struct Task {
     /// Total time logged (minutes). Absent on servers older than the time-tracking API.
     #[serde(default)]
     pub time_logged_minutes: u64,
+    /// Tasks that must close before this one can start. Absent on servers
+    /// older than the blocked-by API.
+    #[serde(default)]
+    pub blocked_by: Vec<DependencyRef>,
+    /// Whether any blocker is still open (derived server-side; independent of bot_ready).
+    #[serde(default)]
+    pub is_blocked: bool,
+    /// Parent task, if this task is a child. Absent on servers older than
+    /// the parent / child API.
+    #[serde(default)]
+    pub parent: Option<TaskRelative>,
     pub created_at: String,
+}
+
+/// A parent or child task as embedded in a task payload (`parent` in the
+/// list and detail, `children` in the detail only).
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaskRelative {
+    pub id: String,
+    pub project_key: String,
+    pub number: Option<u64>,
+    pub title: String,
+    #[serde(default)]
+    pub status_label: String,
+}
+
+impl TaskRelative {
+    pub fn display_ref(&self) -> String {
+        match self.number {
+            Some(number) => format!("{}-{}", self.project_key, number),
+            None => self.id.clone(),
+        }
+    }
+}
+
+/// The other side of a blocked-by relation.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DependencyRef {
+    pub project_key: String,
+    pub number: Option<u64>,
+    pub title: String,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+impl DependencyRef {
+    pub fn display_ref(&self) -> String {
+        match self.number {
+            Some(number) => format!("{}-{}", self.project_key, number),
+            None => self.project_key.clone(),
+        }
+    }
 }
 
 impl Task {
